@@ -110,10 +110,20 @@ function cell(rid, mid, i) {
   if (d && d[i] !== undefined) return { v: d[i], dirty: d[i] !== sv, saved: sv != null };
   return { v: sv, dirty: false, saved: sv != null };
 }
+// Shootout call (1 home, 2 away) the same way: the unsaved draft if any, otherwise what is saved.
+function penCell(rid, mid) {
+  const sp = savedPicks(rid)[mid];
+  const sv = Array.isArray(sp) && (sp[2] === 1 || sp[2] === 2) ? sp[2] : null;
+  const d = S.drafts[rid] && S.drafts[rid][mid];
+  if (d && d[2] !== undefined) return { v: d[2], dirty: d[2] !== sv };
+  return { v: sv, dirty: false };
+}
+const draftPick = (rid, m) => [cell(rid, m.id, 0).v, cell(rid, m.id, 1).v];
 function dirtyCount(rid) {
   const r = roundById(rid);
   if (!r) return 0;
-  return r.matches.filter((m) => cell(rid, m.id, 0).dirty || cell(rid, m.id, 1).dirty).length;
+  return r.matches.filter((m) => cell(rid, m.id, 0).dirty || cell(rid, m.id, 1).dirty
+    || (penCell(rid, m.id).dirty && C.penOpen(m, draftPick(rid, m)))).length;
 }
 const anyDirty = () => Object.keys(S.drafts).some((rid) => roundById(rid) && roundById(rid).lock > now() && dirtyCount(rid) > 0);
 function setDraft(rid, mid, i, v) {
@@ -362,6 +372,32 @@ function scoreBox(prefix, rid, m, i, c, disabled) {
   return `<input class="${cls}" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="2" autocomplete="off" enterkeyhint="next" data-k="${prefix}|${esc(rid)}|${esc(m.id)}|${i}" value="${c.v == null || c.v === "" ? "" : esc(c.v)}" aria-label="أهداف ${esc(team)}"${disabled ? " disabled" : ""}>`;
 }
 
+// Second legs and the final: who wins the shootout. Shown only while the score leaves the tie level.
+function penRow(kind, rid, m, pick, pv) {
+  if (!m.pen) return "";
+  if (!Array.isArray(m.agg)) return `<p class="pen-wait">سؤال ضربات الجزاء هيظهر هنا بعد ما ماتش الذهاب يخلص</p>`;
+  const k = `${kind}|${rid}|${m.id}`;
+  const btn = (w, t) => `<button type="button" class="pen-b" data-act="pen" data-pen="${esc(k)}|${w}" aria-pressed="${pv === w}" lang="en">${esc(t)}</button>`;
+  return `<div class="pen" data-penrow="${esc(k)}"${C.penOpen(m, pick) ? "" : " hidden"}><span>لو راح ضربات جزاء، مين يكسب؟ <b>+1</b></span><div class="pen-bs">${btn(1, m.h)}${btn(2, m.a)}</div></div>`;
+}
+// The first-leg result above a second leg, as it was played.
+const legLine = (r, m) => (m.pen && Array.isArray(m.agg) && r.stage !== "FINAL"
+  ? `<p class="leg1">الذهاب: <span dir="ltr" lang="en">${esc(m.a)} ${m.agg[1]}-${m.agg[0]} ${esc(m.h)}</span></p>` : "");
+// The admin's form for someone else's picks: what is typed, else what they had.
+function friendPick(r, mid) {
+  const fpid = S.form["adm-friend"] || "";
+  const prev = r.lock <= now() && S.preds[r.id] && S.preds[r.id][fpid] ? S.preds[r.id][fpid].picks || {} : {};
+  const pv = Array.isArray(prev[mid]) ? prev[mid] : [];
+  const h = formGoal(`f|${r.id}|${mid}|0`), a = formGoal(`f|${r.id}|${mid}|1`), w = S.form[`fpen|${r.id}|${mid}`];
+  return [h === undefined ? pv[0] : h, a === undefined ? pv[1] : a, w === undefined ? pv[2] : Number(w) || null];
+}
+const withPen = (m, h, a, w) => (C.penOpen(m, [h, a]) && (w === 1 || w === 2) ? [h, a, w] : [h, a]);
+function penSync(kind, rid, mid) {
+  const row = $(`[data-penrow="${CSS.escape(`${kind}|${rid}|${mid}`)}"]`);
+  const r = roundById(rid), m = r && r.matches.find((x) => x.id === mid);
+  if (row && m) row.hidden = !C.penOpen(m, kind === "p" ? draftPick(rid, m) : friendPick(r, mid));
+}
+
 function myRankLine(comp) {
   const { rows } = C.standings(S.players, S.rounds.map((r) => ({ ...r, points: livePoints(r) })), comp);
   const row = rows.find((x) => x.pid === S.pid);
@@ -390,8 +426,8 @@ function predictView() {
   const rows = byDay(r.matches).map((g) => dayHead(g) + g.items.map((m) => {
     const dead = C.isDead(m);
     const tags = (m.dbl ? `<span class="chip dbl">دابل ×2</span>` : "") + (m.st === "POSTPONED" ? `<span class="chip bad">اتأجل</span>` : "") + (dead ? `<span class="chip bad">اتلغى</span>` : "");
-    return `<div class="m"><div class="meta"><span>${Number.isFinite(m.ko) ? fTime.format(m.ko) : ""}</span>${tags}</div>
-      <div class="mrow"><div class="${teamCls("home", m.h)}" lang="en">${esc(m.h)}</div><div class="scores">${scoreBox("p", r.id, m, 0, cell(r.id, m.id, 0), dead)}<span class="dash">-</span>${scoreBox("p", r.id, m, 1, cell(r.id, m.id, 1), dead)}</div><div class="${teamCls("away", m.a)}" lang="en">${esc(m.a)}</div></div></div>`;
+    return `<div class="m"><div class="meta"><span>${Number.isFinite(m.ko) ? fTime.format(m.ko) : ""}</span>${tags}</div>${legLine(r, m)}
+      <div class="mrow"><div class="${teamCls("home", m.h)}" lang="en">${esc(m.h)}</div><div class="scores">${scoreBox("p", r.id, m, 0, cell(r.id, m.id, 0), dead)}<span class="dash">-</span>${scoreBox("p", r.id, m, 1, cell(r.id, m.id, 1), dead)}</div><div class="${teamCls("away", m.a)}" lang="en">${esc(m.a)}</div></div>${dead ? "" : penRow("p", r.id, m, draftPick(r.id, m), penCell(r.id, m.id).v)}</div>`;
   }).join("")).join("");
   return card(`${chips}<div class="card-h"><div><span class="eyebrow">${esc(COMPS[comp].short)} · ${esc(r.label)}</span><h2>توقعاتك</h2></div>${state}</div>
       <p class="muted sm">بتقفل <b>${when(r.lock)}</b> (أول ماتش) · باقي <span data-cd="${r.lock}">${leftText(leftMs)}</span></p>
@@ -419,7 +455,7 @@ async function save(rid) {
   const picks = { ...savedPicks(rid) };
   for (const m of r.matches) {
     const a = cell(rid, m.id, 0).v, b = cell(rid, m.id, 1).v;
-    if (C.isGoal(a) && C.isGoal(b)) picks[m.id] = [a, b];
+    if (C.isGoal(a) && C.isGoal(b)) picks[m.id] = withPen(m, a, b, penCell(rid, m.id).v);
     else if (a == null && b == null) delete picks[m.id];
     else {
       toast(`كمّل نتيجة ${m.h} و${m.a}`, true);
@@ -494,13 +530,17 @@ function resultMatch(r, m, preds) {
     const skipped = (a.skip || []).map(String).includes(String(m.id));
     const mult = m.dbl && !a.noDbl ? 2 : 1;
     const s = fin && !skipped ? C.score(pk, m) : null;
+    const b = s != null ? C.penBonus(pk, m) || 0 : 0;
     const cls = skipped ? "skip" : s === 3 ? "p3" : s === 1 ? "p1" : s == null ? "pn" : "";
-    const pt = s ? `<span class="pt">+${s * mult}</span>` : "";
+    const pt = s || b ? `<span class="pt">+${(s + b) * mult}</span>` : "";
+    const pen = C.penOpen(m, pk) && (pk[2] === 1 || pk[2] === 2)
+      ? `<span class="pp${s != null ? (b ? " ok" : " no") : ""}" title="ضربات الجزاء">ضربات: <span lang="en">${esc(pk[2] === 1 ? m.h : m.a)}</span></span>` : "";
     const by = p.by ? `<span class="by" title="سجّلها المشرف">✎</span>` : "";
-    return `<span class="pk ${cls}${pid === S.pid ? " mine" : ""}"${skipped ? ` title="ما اتحسبتش: اتسجّلت بعد ما الماتش بدأ"` : ""}><b>${esc(nameOf(pid))}</b><span class="g">${pk[0]}-${pk[1]}</span>${pt}${by}</span>`;
+    return `<span class="pk ${cls}${pid === S.pid ? " mine" : ""}"${skipped ? ` title="ما اتحسبتش: اتسجّلت بعد ما الماتش بدأ"` : ""}><b>${esc(nameOf(pid))}</b><span class="g">${pk[0]}-${pk[1]}</span>${pen}${pt}${by}</span>`;
   }).join("");
-  const tags = (m.dbl ? `<span class="chip dbl">دابل ×2</span>` : "") + (live ? `<span class="chip soon">مباشر</span>` : "");
-  return `<div class="m"><div class="meta"><span>${Number.isFinite(m.ko) ? fTime.format(m.ko) : ""}</span>${tags}</div>
+  const tags = (m.dbl ? `<span class="chip dbl">دابل ×2</span>` : "") + (live ? `<span class="chip soon">مباشر</span>` : "")
+    + (fin && (m.pw === 1 || m.pw === 2) ? `<span class="chip pen-w">ضربات الجزاء لـ <span lang="en">${esc(m.pw === 1 ? m.h : m.a)}</span></span>` : "");
+  return `<div class="m"><div class="meta"><span>${Number.isFinite(m.ko) ? fTime.format(m.ko) : ""}</span>${tags}</div>${legLine(r, m)}
     <div class="mrow"><div class="${teamCls("home", m.h)}" lang="en">${esc(m.h)}</div>${mid}<div class="${teamCls("away", m.a)}" lang="en">${esc(m.a)}</div></div>
     ${preds ? `<div class="pks">${chips || `<span class="muted sm">محدش توقّع الماتش ده</span>`}</div>` : ""}</div>`;
 }
@@ -799,7 +839,7 @@ function lateState(r, fpid) {
     mark: pick(`fmark|${r.id}`, a ? !!a.mark : true),
   };
 }
-const clearFriendForm = () => { for (const k of Object.keys(S.form)) if (/^(f|fc|fdbl|fmark)\|/.test(k)) delete S.form[k]; };
+const clearFriendForm = () => { for (const k of Object.keys(S.form)) if (/^(f|fc|fdbl|fmark|fpen)\|/.test(k)) delete S.form[k]; };
 
 function roundToolsCard() {
   const rounds = compRounds(S.comp).sort((a, b) => (a.first || a.lock) - (b.first || b.lock));
@@ -811,12 +851,16 @@ function roundToolsCard() {
   const matches = r.matches.map((m) => {
     const c0 = { v: val(`r|${rid}|${m.id}|0`, C.isGoal(m.hg) ? m.hg : ""), dirty: false, saved: false };
     const c1 = { v: val(`r|${rid}|${m.id}|1`, C.isGoal(m.ag) ? m.ag : ""), dirty: false, saved: false };
-    const tags = (m.manual ? `<span class="chip soon">يدوي</span>` : "") + (m.dbl ? `<span class="chip dbl">دابل</span>` : "");
-    return `<div class="m"><div class="meta"><span>${Number.isFinite(m.ko) ? esc(when(m.ko)) : ""} · ${esc(statusWord(m))}</span>${tags}</div>
+    const tags = (m.manual || m.pwm ? `<span class="chip soon">يدوي</span>` : "") + (m.dbl ? `<span class="chip dbl">دابل</span>` : "");
+    // statusWord() is the kickoff time for matches not started yet, which when() already shows
+    const st = !m.st || m.st === "SCHEDULED" || m.st === "TIMED" ? "" : ` · ${esc(statusWord(m))}`;
+    const pens = m.pen && C.isFinal(m) ? `<div class="actions tight"><span class="muted sm">كسب ضربات الجزاء:</span>${[1, 2, 0].map((w) =>
+      `<button type="button" class="pen-b" data-act="adm-pen" data-mid="${esc(m.id)}" data-w="${w}" aria-pressed="${(m.pw || 0) === w}"${w ? ` lang="en"` : ""}>${w ? esc(w === 1 ? m.h : m.a) : "ماروحش ضربات"}</button>`).join("")}</div>` : "";
+    return `<div class="m"><div class="meta"><span>${Number.isFinite(m.ko) ? esc(when(m.ko)) : ""}${st}</span>${tags}</div>
       <div class="mrow"><div class="${teamCls("home", m.h)}" lang="en">${esc(m.h)}</div><div class="scores">${scoreBox("r", rid, m, 0, c0)}<span class="dash">-</span>${scoreBox("r", rid, m, 1, c1)}</div><div class="${teamCls("away", m.a)}" lang="en">${esc(m.a)}</div></div>
-      <div class="actions tight"><button type="button" class="btn sm" data-act="adm-result" data-mid="${esc(m.id)}">سجّل النتيجة</button>
+      ${pens}<div class="actions tight"><button type="button" class="btn sm" data-act="adm-result" data-mid="${esc(m.id)}">سجّل النتيجة</button>
       <button type="button" class="btn ghost sm" data-act="adm-dbl" data-mid="${esc(m.id)}">${m.dbl ? "شيل الدابل" : "خليه دابل"}</button>
-      ${m.manual ? `<button type="button" class="link" data-act="adm-auto" data-mid="${esc(m.id)}">رجّعه تلقائي</button>` : `<button type="button" class="link danger" data-act="adm-cancel" data-mid="${esc(m.id)}">${armed(`cancel:${m.id}`) ? "دوس تاني: الماتش اتلغى" : "اتلغى"}</button>`}</div></div>`;
+      ${m.manual || m.pwm ? `<button type="button" class="link" data-act="adm-auto" data-mid="${esc(m.id)}">رجّعه تلقائي</button>` : `<button type="button" class="link danger" data-act="adm-cancel" data-mid="${esc(m.id)}">${armed(`cancel:${m.id}`) ? "دوس تاني: الماتش اتلغى" : "اتلغى"}</button>`}</div></div>`;
   }).join("");
 
   const fpid = S.form["adm-friend"] || "";
@@ -830,7 +874,8 @@ function roundToolsCard() {
       const c0 = { v: val(`f|${rid}|${m.id}|0`, C.isGoal(pv[0]) ? pv[0] : ""), dirty: false, saved: false };
       const c1 = { v: val(`f|${rid}|${m.id}|1`, C.isGoal(pv[1]) ? pv[1] : ""), dirty: false, saved: false };
       const counts = locked ? `<label class="toggle-row sm"><span>يتحسب له${m.ko <= now() ? " (الماتش بدأ)" : ""}</span><input type="checkbox" data-k="fc|${esc(rid)}|${esc(m.id)}"${ls.counts(m) ? " checked" : ""}></label>` : "";
-      return `<div class="m"><div class="mrow"><div class="${teamCls("home", m.h)}" lang="en">${esc(m.h)}</div><div class="scores">${scoreBox("f", rid, m, 0, c0)}<span class="dash">-</span>${scoreBox("f", rid, m, 1, c1)}</div><div class="${teamCls("away", m.a)}" lang="en">${esc(m.a)}</div></div>${counts}</div>`;
+      const fp = friendPick(r, m.id);
+      return `<div class="m"><div class="mrow"><div class="${teamCls("home", m.h)}" lang="en">${esc(m.h)}</div><div class="scores">${scoreBox("f", rid, m, 0, c0)}<span class="dash">-</span>${scoreBox("f", rid, m, 1, c1)}</div><div class="${teamCls("away", m.a)}" lang="en">${esc(m.a)}</div></div>${penRow("f", rid, m, fp, fp[2])}${counts}</div>`;
     }).join("")}</div>
     ${locked ? `<div class="late-box">
       <label class="toggle-row"><span>الدابل يتحسب له</span><input type="checkbox" data-k="fdbl|${esc(rid)}"${ls.dbl ? " checked" : ""}></label>
@@ -1018,7 +1063,25 @@ const ACTS = {
     if (!C.isGoal(hg) || !C.isGoal(ag)) return toast("اكتب النتيجة الأول", true);
     admMatch(mid, (x) => Object.assign(x, { hg, ag, st: "FINISHED", manual: true }), "النتيجة اتسجلت ✓");
   },
-  "adm-auto": (el) => admMatch(el.dataset.mid, (x) => { delete x.manual; return x; }, "هترجع تلقائي في التحديث الجاي"),
+  "adm-auto": (el) => admMatch(el.dataset.mid, (x) => { delete x.manual; delete x.pwm; return x; }, "هترجع تلقائي في التحديث الجاي"),
+  "adm-pen": (el) => admMatch(el.dataset.mid, (x) => Object.assign(x, { pw: Number(el.dataset.w) || 0, pwm: true }), "اتسجّل ✓"),
+  // shootout call under a second leg or the final; tapping the chosen team again clears it
+  pen: (el) => {
+    const [kind, rid, mid, w] = el.dataset.pen.split("|");
+    const v = Number(w);
+    let cur;
+    if (kind === "p") {
+      setDraft(rid, mid, 2, penCell(rid, mid).v === v ? null : v);
+      cur = penCell(rid, mid).v;
+      updateSavebar();
+    } else {
+      const r = roundById(rid);
+      if (!r) return;
+      cur = friendPick(r, mid)[2] === v ? null : v;
+      S.form[`fpen|${rid}|${mid}`] = String(cur || 0);
+    }
+    for (const b of $$(`[data-act="pen"]`)) if (b.dataset.pen.startsWith(`${kind}|${rid}|${mid}|`)) b.setAttribute("aria-pressed", String(b.dataset.pen.endsWith(`|${cur}`)));
+  },
   "adm-cancel": (el) => {
     if (!arm(`cancel:${el.dataset.mid}`)) return;
     admMatch(el.dataset.mid, (x) => Object.assign(x, { st: "CANCELLED", hg: null, ag: null, manual: true }), "الماتش اتلغى ومش هيتحسب");
@@ -1057,13 +1120,10 @@ const ACTS = {
     const r = roundById(S.adm.rid), fpid = S.form["adm-friend"];
     if (!r || !fpid || !S.players[fpid]) return;
     const locked = r.lock <= now();
-    const prev = locked && S.preds[r.id] && S.preds[r.id][fpid] ? S.preds[r.id][fpid].picks || {} : {};
     const picks = {};
     for (const m of r.matches) {
-      const pv = Array.isArray(prev[m.id]) ? prev[m.id] : [];
-      const h = formGoal(`f|${r.id}|${m.id}|0`), a = formGoal(`f|${r.id}|${m.id}|1`);
-      const hv = h === undefined ? pv[0] : h, av = a === undefined ? pv[1] : a;
-      if (C.isGoal(hv) && C.isGoal(av)) picks[m.id] = [hv, av];
+      const [hv, av, w] = friendPick(r, m.id);
+      if (C.isGoal(hv) && C.isGoal(av)) picks[m.id] = withPen(m, hv, av, w);
       else if (hv != null || av != null) return toast(`كمّل نتيجة ${m.h} و${m.a}`, true);
     }
     const n = C.countPicks(picks, r.matches);
@@ -1123,8 +1183,9 @@ document.addEventListener("input", (e) => {
       const c = cell(rid, mid, Number(i));
       el.classList.toggle("dirty", c.dirty);
       el.classList.toggle("saved", !c.dirty && c.saved);
+      penSync(kind, rid, mid);
       updateSavebar();
-    } else S.form[el.dataset.k] = v;
+    } else { S.form[el.dataset.k] = v; if (kind === "f") penSync(kind, rid, mid); }
     if (v.length >= 1 && e.inputType && !e.inputType.startsWith("delete")) focusNext(el);
     return;
   }

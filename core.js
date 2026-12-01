@@ -54,6 +54,20 @@ export function score(pick, m) {
 export const isFinal = (m) => m && m.st === "FINISHED" && isGoal(m.hg) && isGoal(m.ag);
 export const isDead = (m) => m && (m.st === "CANCELLED" || m.st === "AWARDED_VOID");
 
+// Penalties (Champions League second legs and the final): m.pen marks a match that can go to a
+// shootout, m.agg = first-leg goals of this match's home and away team ([0,0] in the final),
+// m.pw = who won the shootout (1 home, 2 away). A pick [h, a, w] calls the shootout winner w.
+// A pick "goes to penalties" only when its 90-minute score leaves the tie level.
+export const penOpen = (m, pick) => !!(m && m.pen && Array.isArray(m.agg) && Array.isArray(pick)
+  && isGoal(pick[0]) && isGoal(pick[1]) && pick[0] + m.agg[0] === pick[1] + m.agg[1]);
+
+// Bonus point for calling the shootout winner on a level-tie pick (before any double). null before the result.
+export function penBonus(pick, m) {
+  if (!m || !m.pen || !isFinal(m)) return null;
+  if (!penOpen(m, pick) || (pick[2] !== 1 && pick[2] !== 2)) return 0;
+  return m.pw === pick[2] ? 1 : 0;
+}
+
 // Points of every player for one round: p = points (doubles count twice), x = exact scores, o = right outcomes.
 export function roundPoints(round, preds) {
   const adj = round.adj || {};
@@ -67,7 +81,7 @@ export function roundPoints(round, preds) {
       if (!isFinal(m) || skip.has(String(m.id))) continue;
       const s = score(picks[m.id], m);
       if (s == null) continue;
-      p += s * (m.dbl && !a.noDbl ? 2 : 1);
+      p += (s + (penBonus(picks[m.id], m) || 0)) * (m.dbl && !a.noDbl ? 2 : 1);
       if (s === 3) x++;
       if (s >= 1) o++;
     }
@@ -280,12 +294,24 @@ const DISPLAY = {
   "Bayern München": "Bayern", "Paris Saint-Germain": "PSG",
 };
 const display = (t) => { const n = (t && (t.shortName || t.name)) || "؟"; return DISPLAY[n] || n; };
+const teamId = (t) => (t && (t.id != null ? t.id : t.name)) || "?";
+
+// Shootout winner of a finished match: 1 home, 2 away, null if there was no shootout.
+export function fdPens(m) {
+  const s = m.score || {};
+  if (m.status !== "FINISHED" || s.duration !== "PENALTY_SHOOTOUT") return null;
+  const p = s.penalties || {};
+  if (isGoal(p.home) && isGoal(p.away) && p.home !== p.away) return p.home > p.away ? 1 : 2;
+  return s.winner === "HOME_TEAM" ? 1 : s.winner === "AWAY_TEAM" ? 2 : null;
+}
 
 function fdMatch(m) {
   const done = m.status === "FINISHED";
   const live = LIVE.has(m.status);
   const r = done || live ? fdResult(m) : null;
+  const pw = fdPens(m);
   return {
+    ...(pw ? { pw } : {}),
     id: String(m.id),
     h: display(m.homeTeam),
     a: display(m.awayTeam),
@@ -322,10 +348,20 @@ export function buildRounds(fdMatches, comp, startRound) {
       const cur = legs[legs.length - 1];
       if (!cur || t - cur.last > 4 * DAY) legs.push({ items: [m], last: t }); else { cur.items.push(m); cur.last = t; }
     }
+    // first legs by "home id-away id", so each second leg can find its tie
+    const firstLeg = new Map(legs.length === 2 ? legs[0].items.map((m) => [`${teamId(m.homeTeam)}-${teamId(m.awayTeam)}`, m]) : []);
     legs.forEach((leg, i) => {
       const legName = stage === "FINAL" || legs.length === 1 ? "" : i === 0 ? " - ذهاب" : i === 1 ? " - إياب" : ` - ${i + 1}`;
       const rid = `${comp}-${stage}-${i + 1}`;
-      rounds.set(rid, { rid, comp, n: null, stage, label: (STAGE_AR[stage] || stage) + legName, matches: leg.items.map(fdMatch) });
+      const matches = leg.items.map((m) => {
+        const fm = fdMatch(m);
+        if (stage === "FINAL") return { ...fm, pen: 1, agg: [0, 0] };
+        if (legs.length !== 2 || i !== 1) return fm;
+        const l1 = firstLeg.get(`${teamId(m.awayTeam)}-${teamId(m.homeTeam)}`);
+        const r1 = l1 && l1.status === "FINISHED" ? fdResult(l1) : null;
+        return { ...fm, pen: 1, ...(r1 ? { agg: [r1.ag, r1.hg] } : {}) };
+      });
+      rounds.set(rid, { rid, comp, n: null, stage, label: (STAGE_AR[stage] || stage) + legName, matches });
     });
   }
   for (const r of rounds.values()) {
@@ -353,6 +389,7 @@ export function mergeRound(stored, fresh, now) {
       ...m,
       dbl: !!o.dbl,
       ...(manual ? { hg: o.hg, ag: o.ag, st: o.st, manual: true } : {}),
+      ...(o.pwm ? { pw: o.pw || 0, pwm: true } : {}), // shootout winner set by hand
     };
   });
   // keep any manually added match the API no longer lists
