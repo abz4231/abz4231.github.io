@@ -651,11 +651,18 @@ function statsView() {
 
   const rows = played.map((s) => ({ ...s, name: nameOf(s.pid) }))
     .sort((a, b) => b.avg - a.avg || b.xPct - a.xPct || a.name.localeCompare(b.name, "ar"));
+  // Averages over a handful of matches mislead, so the ranking needs MIN_MATCHES; early in a season everyone counts.
+  const MIN_MATCHES = 20;
+  const enough = rows.filter((r) => r.n >= MIN_MATCHES);
+  const ranked = enough.length ? enough : rows;
+  const few = enough.length ? rows.filter((r) => r.n < MIN_MATCHES).sort((a, b) => a.name.localeCompare(b.name, "ar")) : [];
+  const srow = (r, i) => `<tr class="${r.pid === S.pid ? "me" : ""}${i == null ? " few" : ""}"><td class="rk">${i == null ? "–" : i + 1}</td><td class="nm">${esc(r.name)}<small>${games(r.n)}</small></td><td class="pts">${avgTxt(r.avg)}</td><td class="n">${pct(r.xPct)}</td><td class="n">${pct(r.oPct)}</td></tr>`;
   const allCard = card(`<div class="card-h"><h3>مين بيتوقع أحسن</h3><span class="eyebrow">لكل ماتش</span></div>
-    <div class="tbl-wrap"><table class="tbl stbl"><thead><tr><th class="nm">الاسم</th><th>نقطة/ماتش</th><th>مظبوطة</th><th>الفايز صح</th></tr></thead><tbody>
-    ${rows.map((r) => `<tr class="${r.pid === S.pid ? "me" : ""}"><td class="nm">${esc(r.name)}<small>${games(r.n)}</small></td><td class="pts">${avgTxt(r.avg)}</td><td class="n">${pct(r.xPct)}</td><td class="n">${pct(r.oPct)}</td></tr>`).join("")}
+    <div class="tbl-wrap"><table class="tbl stbl"><thead><tr><th>#</th><th class="nm">الاسم</th><th>نقطة/ماتش</th><th>مظبوطة</th><th>الفايز صح</th></tr></thead><tbody>
+    ${ranked.map((r, i) => srow(r, i)).join("")}
+    ${few.length ? `<tr class="sub"><td colspan="5">لعبوا أقل من ${MIN_MATCHES} ماتش، فمش داخلين الترتيب</td></tr>${few.map((r) => srow(r, null)).join("")}` : ""}
     </tbody></table></div>
-    <p class="note">الترتيب هنا بمتوسط النقط في الماتش، عشان اللي فاته جولات يتقارن بالعدل.</p>`);
+    <p class="note">الترتيب هنا بمتوسط النقط في الماتش، عشان اللي فاته جولات يتقارن بالعدل، وبيدخله اللي لعب ${MIN_MATCHES} ماتش على الأقل.</p>`);
 
   let vsCard = "";
   const others = rows.filter((r) => r.pid !== S.pid);
@@ -666,7 +673,7 @@ function statsView() {
     vsCard = card(`<h3>انت قصاد مين؟</h3>
       <div class="field"><label for="st-vs">اختار واحد من الشلة</label><select class="inp" id="st-vs" data-k="st-vs">${opts}</select></div>
       ${h.rounds ? `<div class="kpis">${num(h.a, "جولات كسبتها انت")}${num(h.draw, "تعادل")}${num(h.b, `جولات كسبها ${esc(nameOf(vs))}`)}</div>
-      <p class="muted sm">في ${h.rounds === 1 ? "جولة واحدة" : `${h.rounds} جولات`} لعبتوها انتو الاتنين: انت <b>${h.pa}</b> نقطة و${esc(nameOf(vs))} <b>${h.pb}</b>.</p>`
+      <p class="muted sm">في ${h.rounds === 1 ? "جولة واحدة" : `${h.rounds} جولات`} لعبتوها انتو الاتنين: انت <b>${ptsWord(h.pa)}</b> و${esc(nameOf(vs))} <b>${ptsWord(h.pb)}</b>.</p>`
       : `<p class="muted sm">لسه مفيش جولة لعبتوها انتو الاتنين.</p>`}`);
   }
   return myCard + vsCard + allCard + `<p class="note center">الأرقام دي من الجولات اللي الأبلكيشن حسبها بس، من غير نقط البداية اللي اتنقلت من قبله.</p>`;
