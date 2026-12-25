@@ -17,7 +17,7 @@ const local = {
 };
 const now = () => Date.now();
 const COMP_KEYS = Object.keys(COMPS);
-const TABS = ["predict", "results", "table", "admin", "me"];
+const TABS = ["predict", "results", "table", "stats", "admin", "me"];
 const MIN_PASS = 6;
 
 const LOCALE = "ar-EG-u-nu-latn";
@@ -201,7 +201,7 @@ function chrome() {
   for (const b of $$("button", seg)) b.setAttribute("aria-pressed", String(b.dataset.comp === S.comp));
   $("#bar").hidden = !ok;
   if (ok) {
-    const tabs = [["predict", "توقّع"], ["results", "النتايج"], ["table", "الترتيب"]];
+    const tabs = [["predict", "توقّع"], ["results", "النتايج"], ["table", "الترتيب"], ["stats", "أرقام"]];
     if (isOwner()) tabs.push(["admin", "الإدارة"]);
     $("#tabs").innerHTML = tabs.map(([k, label]) =>
       `<button type="button" role="tab" data-act="tab" data-tab="${k}" aria-selected="${S.tab === k}">${label}</button>`).join("");
@@ -239,6 +239,7 @@ function body() {
   switch (S.tab) {
     case "results": return top + rounds + resultsView();
     case "table": return top + rounds + tableView();
+    case "stats": return top + rounds + statsView();
     case "admin": return isOwner() ? top + adminView() : top + rounds + predictView();
     case "me": return top + meView();
     default: return top + rounds + predictView();
@@ -607,6 +608,68 @@ function tableView() {
   return card(`<div class="card-h"><div><span class="eyebrow">${esc(COMPS[S.comp].name)}</span><h2>الترتيب</h2></div></div>
     <div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th class="nm">الاسم</th><th>النقط</th><th>مظبوطة</th><th>${lastLabel ? esc(lastLabel) : "آخر جولة"}</th></tr></thead><tbody>${body}</tbody></table></div>
     <p class="note">لو اتنين متعادلين في النقط، اللي جاب نتايج مظبوطة أكتر بيبقى قدام، ولو لسه متعادلين فاللي عنده نجوم أكتر.<br>⭐ نجم جولة (والرقم عدد المرات) · 🚀 صاروخ ${esc(awardsLabel || "آخر جولة")}</p>`);
+}
+
+/* ---------- stats ---------- */
+
+const pct = (v) => `${Math.round(v * 100)}<small>%</small>`;
+const avgTxt = (v) => v.toFixed(2);
+
+// The player's place in the table after each round, as a small line (1st at the top).
+function rankLine(ranks) {
+  if (ranks.length < 2) return "";
+  const W = 320, H = 96, pad = 12;
+  const worst = Math.max(...ranks.map((r) => r.of), 2);
+  const x = (i) => pad + (i * (W - 2 * pad)) / (ranks.length - 1);
+  const y = (rank) => pad + ((rank - 1) * (H - 2 * pad)) / (worst - 1);
+  const pts = ranks.map((r, i) => `${x(i).toFixed(1)},${y(r.rank).toFixed(1)}`).join(" ");
+  const dots = ranks.map((r, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(r.rank).toFixed(1)}" r="3.5"><title>${esc(r.label)}: رقم ${r.rank}</title></circle>`).join("");
+  const first = ranks[0], last = ranks[ranks.length - 1];
+  return `<div class="rank-line"><div class="rl-h"><span class="eyebrow">ترتيبك جولة بجولة</span><span class="eyebrow">دلوقتي رقم <b>${last.rank}</b> من ${last.of}</span></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="ترتيبك من رقم ${first.rank} في ${esc(first.label)} لرقم ${last.rank} في ${esc(last.label)}" dir="ltr">
+      <line x1="${pad}" y1="${pad}" x2="${W - pad}" y2="${pad}" class="rl-top"/><polyline points="${pts}"/>${dots}</svg>
+    <div class="rl-f"><span>${esc(first.label)}</span><span>${esc(last.label)}</span></div></div>`;
+}
+
+function statsView() {
+  const comp = S.comp;
+  const rounds = S.rounds.map((r) => ({ ...r, points: livePoints(r) }));
+  const st = C.playerStats(S.players, rounds, comp);
+  const played = Object.values(st).filter((s) => s.n);
+  if (!played.length) return empty("لسه مفيش أرقام", "الأرقام بتظهر هنا أول ما ماتشات جولة تخلص ونقطها تتحسب.");
+  const mine = st[S.pid];
+  const num = (v, label) => `<div class="kpi"><b>${v}</b><span>${label}</span></div>`;
+  const myCard = mine && mine.n ? card(`<div class="card-h"><div><span class="eyebrow">${esc(COMPS[comp].name)}</span><h2>أرقامك</h2></div></div>
+      <div class="kpis">${num(avgTxt(mine.avg), "نقطة في الماتش")}${num(pct(mine.xPct), "نتيجة مظبوطة")}${num(pct(mine.oPct), "الفايز أو التعادل صح")}</div>
+      <ul class="facts">
+        <li>اتحسبلك ${games(mine.n)} في ${mine.rounds === 1 ? "جولة واحدة" : `${mine.rounds} جولات`}، وجبت فيهم ${ptsWord(mine.p)}.</li>
+        ${mine.best ? `<li>أحسن جولة ليك: ${esc(mine.best.label)}، جبت فيها ${ptsWord(mine.best.p)}.</li>` : ""}
+        ${mine.stars ? `<li>خدت نجم الجولة ${mine.stars === 1 ? "مرة واحدة" : mine.stars === 2 ? "مرتين" : `${mine.stars} مرات`}.</li>` : ""}
+        ${mine.form.length ? `<li>آخر ${mine.form.length === 1 ? "جولة" : `${mine.form.length} جولات`}: <bdi dir="ltr">${mine.form.join(" · ")}</bdi></li>` : ""}
+      </ul>${rankLine(mine.ranks)}`)
+    : card(`<p class="muted sm">لسه ما اتحسبلكش ماتشات في ${esc(COMPS[comp].short)}.</p>`);
+
+  const rows = played.map((s) => ({ ...s, name: nameOf(s.pid) }))
+    .sort((a, b) => b.avg - a.avg || b.xPct - a.xPct || a.name.localeCompare(b.name, "ar"));
+  const allCard = card(`<div class="card-h"><h3>مين بيتوقع أحسن</h3><span class="eyebrow">لكل ماتش</span></div>
+    <div class="tbl-wrap"><table class="tbl stbl"><thead><tr><th class="nm">الاسم</th><th>نقطة/ماتش</th><th>مظبوطة</th><th>الفايز صح</th></tr></thead><tbody>
+    ${rows.map((r) => `<tr class="${r.pid === S.pid ? "me" : ""}"><td class="nm">${esc(r.name)}<small>${games(r.n)}</small></td><td class="pts">${avgTxt(r.avg)}</td><td class="n">${pct(r.xPct)}</td><td class="n">${pct(r.oPct)}</td></tr>`).join("")}
+    </tbody></table></div>
+    <p class="note">الترتيب هنا بمتوسط النقط في الماتش، عشان اللي فاته جولات يتقارن بالعدل.</p>`);
+
+  let vsCard = "";
+  const others = rows.filter((r) => r.pid !== S.pid);
+  if (mine && mine.n && others.length) {
+    const vs = others.some((r) => r.pid === S.form["st-vs"]) ? S.form["st-vs"] : others[0].pid;
+    const h = C.headToHead(rounds, comp, S.pid, vs);
+    const opts = others.map((r) => `<option value="${esc(r.pid)}"${r.pid === vs ? " selected" : ""}>${esc(r.name)}</option>`).join("");
+    vsCard = card(`<h3>انت قصاد مين؟</h3>
+      <div class="field"><label for="st-vs">اختار واحد من الشلة</label><select class="inp" id="st-vs" data-k="st-vs">${opts}</select></div>
+      ${h.rounds ? `<div class="kpis">${num(h.a, "جولات كسبتها انت")}${num(h.draw, "تعادل")}${num(h.b, `جولات كسبها ${esc(nameOf(vs))}`)}</div>
+      <p class="muted sm">في ${h.rounds === 1 ? "جولة واحدة" : `${h.rounds} جولات`} لعبتوها انتو الاتنين: انت <b>${h.pa}</b> نقطة و${esc(nameOf(vs))} <b>${h.pb}</b>.</p>`
+      : `<p class="muted sm">لسه مفيش جولة لعبتوها انتو الاتنين.</p>`}`);
+  }
+  return myCard + vsCard + allCard + `<p class="note center">الأرقام دي من الجولات اللي الأبلكيشن حسبها بس، من غير نقط البداية اللي اتنقلت من قبله.</p>`;
 }
 
 /* ---------- account ---------- */
@@ -1274,6 +1337,7 @@ function watchers() {
         S.subs[r.id] = Object.fromEntries(list.map(({ id, ...d }) => [id, d]));
         render();
       }, retry(`subs:${r.id}`)));
+      if (S.tab === "stats") lockedRounds(S.comp).forEach((x) => want.set(`preds:${x.id}`, predsWatch(x.id)));
       if (S.tab === "results") lockedRounds(S.comp).forEach((x, i) => { if (isOpen(x.id, i) && (S.more[S.comp] || i < 5)) want.set(`preds:${x.id}`, predsWatch(x.id)); });
       if (S.tab === "admin" && isOwner() && S.adm.rid) {
         const x = roundById(S.adm.rid);

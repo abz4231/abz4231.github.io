@@ -68,7 +68,8 @@ export function penBonus(pick, m) {
   return m.pw === pick[2] ? 1 : 0;
 }
 
-// Points of every player for one round: p = points (doubles count twice), x = exact scores, o = right outcomes.
+// Points of every player for one round: p = points (doubles count twice), x = exact scores, o = right outcomes,
+// n = matches that counted (finished, picked and not skipped).
 export function roundPoints(round, preds) {
   const adj = round.adj || {};
   const out = {};
@@ -76,16 +77,17 @@ export function roundPoints(round, preds) {
     const picks = (pr && pr.picks) || {};
     const a = adj[pid] || {};                       // late entry: matches that don't count, no double
     const skip = new Set((a.skip || []).map(String));
-    let p = 0, x = 0, o = 0;
+    let p = 0, x = 0, o = 0, n = 0;
     for (const m of round.matches || []) {
       if (!isFinal(m) || skip.has(String(m.id))) continue;
       const s = score(picks[m.id], m);
       if (s == null) continue;
+      n++;
       p += (s + (penBonus(picks[m.id], m) || 0)) * (m.dbl && !a.noDbl ? 2 : 1);
       if (s === 3) x++;
       if (s >= 1) o++;
     }
-    out[pid] = { p, x, o };
+    out[pid] = { p, x, o, n };
   }
   return out;
 }
@@ -264,6 +266,60 @@ export function parseStandings(text) {
     rows.push({ name, p: nums[0], x: nums.length > 1 ? nums[1] : null });
   }
   return { rows, bad };
+}
+
+/* ---------- player stats ---------- */
+
+// Matches of a round that counted for one player, for rounds scored before points kept n:
+// finished and not skipped for a late entry.
+function countedMatches(r, pid) {
+  const skip = new Set(((r.adj && r.adj[pid] && r.adj[pid].skip) || []).map(String));
+  return (r.matches || []).filter((m) => isFinal(m) && !skip.has(String(m.id))).length;
+}
+
+// Everyone's numbers for one competition, from the rounds the app has scored (starting points
+// carried over from before the app are left out, since they have no per-match detail).
+// n = matches counted, p/x/o as in roundPoints, avg = points per match, best = best round,
+// form = points in the last 3 rounds played, ranks = place in the table after each round.
+export function playerStats(players, rounds, comp) {
+  const done = (rounds || []).filter((r) => r.comp === comp && r.points && Object.keys(r.points).length
+    && (r.matches || []).some(isFinal)).sort((a, b) => (a.lock || 0) - (b.lock || 0));
+  const out = {};
+  for (const pid of Object.keys(players || {})) out[pid] = { pid, rounds: 0, n: 0, p: 0, x: 0, o: 0, stars: 0, best: null, form: [], ranks: [] };
+  done.forEach((r, i) => {
+    const top = roundSettled(r) ? roundTop(r.points) : null;
+    for (const [pid, v] of Object.entries(r.points)) {
+      const s = out[pid]; if (!s || !v) continue;
+      const n = Number.isInteger(v.n) ? v.n : countedMatches(r, pid);
+      if (!n) continue;
+      s.rounds++; s.n += n; s.p += v.p || 0; s.x += v.x || 0; s.o += v.o || 0;
+      if (top && top.pids.includes(pid)) s.stars++;
+      if (!s.best || (v.p || 0) > s.best.p) s.best = { p: v.p || 0, label: r.label, rid: r.id };
+      s.form.push(v.p || 0);
+    }
+    const t = table(players, done.slice(0, i + 1), comp).rows;
+    for (const row of t) if (out[row.pid] && r.points[row.pid]) out[row.pid].ranks.push({ rid: r.id, label: r.label, rank: row.rank, of: t.length });
+  });
+  for (const s of Object.values(out)) {
+    s.avg = s.n ? s.p / s.n : 0;
+    s.xPct = s.n ? s.x / s.n : 0;
+    s.oPct = s.n ? s.o / s.n : 0;
+    s.form = s.form.slice(-3);
+  }
+  return out;
+}
+
+// Two players face to face: rounds both played, and who got more points in each.
+export function headToHead(rounds, comp, a, b) {
+  const res = { rounds: 0, a: 0, b: 0, draw: 0, pa: 0, pb: 0 };
+  for (const r of rounds || []) {
+    if (r.comp !== comp || !r.points || !(r.matches || []).some(isFinal)) continue;
+    const va = r.points[a], vb = r.points[b];
+    if (!va || !vb) continue;
+    res.rounds++; res.pa += va.p || 0; res.pb += vb.p || 0;
+    if ((va.p || 0) > (vb.p || 0)) res.a++; else if ((vb.p || 0) > (va.p || 0)) res.b++; else res.draw++;
+  }
+  return res;
 }
 
 /* ---------- time ---------- */
